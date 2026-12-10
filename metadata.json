@@ -1,0 +1,6 @@
+{
+  "name": "WatchShelf",
+  "description": "Save YouTube videos into color-coded folders and launch them directly in YouTube or your phone browser.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
