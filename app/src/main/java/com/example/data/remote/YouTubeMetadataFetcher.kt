@@ -8,7 +8,11 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 
-data class YouTubeMetadata(val title: String, val authorName: String)
+data class YouTubeMetadata(
+  val title: String,
+  val authorName: String,
+  val thumbnailUrl: String = "",
+)
 
 class YouTubeMetadataFetcher {
   private val client =
@@ -34,8 +38,9 @@ class YouTubeMetadataFetcher {
           val json = JSONObject(body)
           val title = json.optString("title", "").trim()
           val author = json.optString("author_name", "").trim()
+          val thumbnail = json.optString("thumbnail_url", "").trim()
           if (title.isEmpty()) return@withContext null
-          YouTubeMetadata(title = title, authorName = author)
+          YouTubeMetadata(title = title, authorName = author, thumbnailUrl = thumbnail)
         }
       } catch (_: Exception) {
         null

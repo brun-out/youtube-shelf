@@ -1,5 +1,7 @@
 package com.example.data.repository
 
+import android.content.Context
+import android.net.Uri
 import com.example.data.local.FolderEntity
 import com.example.data.local.ShelfDao
 import com.example.data.local.VideoEntity
@@ -7,8 +9,10 @@ import com.example.data.preferences.PreferencesStore
 import com.example.data.remote.YouTubeMetadataFetcher
 import com.example.model.ThemeMode
 import com.example.model.ViewLayoutMode
+import com.example.util.BackupExporter
 import com.example.util.YouTubeUrlParser
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 
 sealed class SaveVideoResult {
   data class Saved(val video: VideoEntity, val folderName: String) : SaveVideoResult()
@@ -27,6 +31,7 @@ class ShelfRepository(
   val videosFlow: Flow<List<VideoEntity>> = dao.observeVideos()
   val themeModeFlow: Flow<ThemeMode> = preferencesStore.themeMode
   val viewLayoutModeFlow: Flow<ViewLayoutMode> = preferencesStore.viewLayoutMode
+  val securityConfigFlow: Flow<com.example.model.SecurityConfig> = preferencesStore.securityConfig
 
   suspend fun ensureSeeded() {
     dao.seedDefaultsIfEmpty()
@@ -35,9 +40,9 @@ class ShelfRepository(
   suspend fun saveVideoFromInput(
     rawInput: String,
     targetFolderId: Long?,
-    fallbackTitleProvider: (String) -> String,
+    fallbackTitleProvider: (String, Boolean) -> String,
   ): SaveVideoResult {
-    val videoId = YouTubeUrlParser.extractVideoId(rawInput) ?: return SaveVideoResult.InvalidUrl
+    val parsed = YouTubeUrlParser.parseInput(rawInput) ?: return SaveVideoResult.InvalidUrl
     dao.seedDefaultsIfEmpty()
 
     val resolvedFolder =
@@ -45,7 +50,7 @@ class ShelfRepository(
         ?: dao.getDefaultFolder()
         ?: return SaveVideoResult.InvalidUrl
 
-    val existing = dao.getVideoByVideoId(videoId)
+    val existing = dao.getVideoByVideoId(parsed.storageId)
     if (existing != null) {
       val destinationFolder =
         if (targetFolderId != null) {
@@ -60,15 +65,13 @@ class ShelfRepository(
       return SaveVideoResult.AlreadySaved(updated, destinationFolder.name)
     }
 
-    val watchUrl = YouTubeUrlParser.watchUrl(videoId)
-    val thumbnailUrl = YouTubeUrlParser.thumbnailUrl(videoId)
     val entity =
       VideoEntity(
-        videoId = videoId,
-        title = fallbackTitleProvider(videoId),
+        videoId = parsed.storageId,
+        title = fallbackTitleProvider(parsed.rawId, parsed.isPlaylist),
         channelName = "",
-        thumbnailUrl = thumbnailUrl,
-        watchUrl = watchUrl,
+        thumbnailUrl = parsed.thumbnailUrl,
+        watchUrl = parsed.watchUrl,
         folderId = resolvedFolder.id,
         isWatched = false,
         createdAt = System.currentTimeMillis(),
@@ -79,10 +82,11 @@ class ShelfRepository(
 
   suspend fun enrichVideoMetadata(videoId: String, watchUrl: String) {
     val metadata = metadataFetcher.fetchMetadata(watchUrl) ?: return
-    dao.updateVideoMetadata(
+    dao.updateVideoMetadataWithThumbnail(
       videoId = videoId,
       title = metadata.title,
       channelName = metadata.authorName,
+      thumbnailUrl = metadata.thumbnailUrl,
     )
   }
 
@@ -131,5 +135,61 @@ class ShelfRepository(
 
   suspend fun setViewLayoutMode(mode: ViewLayoutMode) {
     preferencesStore.setViewLayoutMode(mode)
+  }
+
+  suspend fun saveSecurityCredential(
+    authType: com.example.model.LockAuthType,
+    secret: String,
+  ) {
+    preferencesStore.saveCredentialAndEnable(authType, secret)
+  }
+
+  suspend fun verifySecurityCredential(secret: String): Boolean {
+    return preferencesStore.verifyCredential(secret)
+  }
+
+  suspend fun setAppLockEnabled(enabled: Boolean) {
+    preferencesStore.setAppLockEnabled(enabled)
+  }
+
+  suspend fun setLockOnResume(enabled: Boolean) {
+    preferencesStore.setLockOnResume(enabled)
+  }
+
+  suspend fun setConfirmationStep(enabled: Boolean) {
+    preferencesStore.setConfirmationStep(enabled)
+  }
+
+  suspend fun setWallpaperBlur(level: Int) {
+    preferencesStore.setWallpaperBlur(level)
+  }
+
+  suspend fun setHapticFeedbackEnabled(enabled: Boolean) {
+    preferencesStore.setHapticFeedbackEnabled(enabled)
+  }
+
+  suspend fun saveCustomWallpaper(uri: Uri): Boolean {
+    return preferencesStore.saveCustomWallpaperFromUri(uri)
+  }
+
+  suspend fun clearCustomWallpaper() {
+    preferencesStore.clearCustomWallpaper()
+  }
+
+  suspend fun exportBackupZip(context: Context, destinationUri: Uri): Boolean {
+    val folders = foldersFlow.first()
+    val videos = videosFlow.first()
+    val themeMode = themeModeFlow.first()
+    val viewLayoutMode = viewLayoutModeFlow.first()
+    val securityConfig = securityConfigFlow.first()
+    return BackupExporter.exportBackupZip(
+      context = context,
+      destinationUri = destinationUri,
+      folders = folders,
+      videos = videos,
+      themeMode = themeMode,
+      viewLayoutMode = viewLayoutMode,
+      securityConfig = securityConfig,
+    )
   }
 }

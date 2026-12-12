@@ -1,5 +1,7 @@
 package com.example.ui
 
+import android.content.Context
+import android.net.Uri
 import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -9,6 +11,8 @@ import com.example.data.local.FolderEntity
 import com.example.data.local.VideoEntity
 import com.example.data.repository.SaveVideoResult
 import com.example.data.repository.ShelfRepository
+import com.example.model.LockAuthType
+import com.example.model.SecurityConfig
 import com.example.model.ThemeMode
 import com.example.model.ViewLayoutMode
 import com.example.model.WatchedFilter
@@ -19,6 +23,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -66,7 +71,51 @@ sealed class ShelfSnackbarEvent {
   data object ClipboardEmpty : ShelfSnackbarEvent()
 
   data object InvalidSharedUrl : ShelfSnackbarEvent()
+
+  data object SecurityUpdated : ShelfSnackbarEvent()
+
+  data object AppLockDisabled : ShelfSnackbarEvent()
+
+  data object WallpaperUpdated : ShelfSnackbarEvent()
+
+  data object WallpaperCleared : ShelfSnackbarEvent()
+
+  data object WallpaperFailed : ShelfSnackbarEvent()
+
+  data object BackupExported : ShelfSnackbarEvent()
+
+  data object BackupFailed : ShelfSnackbarEvent()
 }
+
+enum class SecuritySheetMode {
+  OVERVIEW,
+  SETUP_CREDENTIAL,
+  VERIFY_TO_DISABLE,
+}
+
+data class SecuritySettingsSheetState(
+  val mode: SecuritySheetMode = SecuritySheetMode.OVERVIEW,
+  val draftAuthType: LockAuthType = LockAuthType.PIN_4,
+  val currentSecret: String = "",
+  val newSecret: String = "",
+  val confirmSecret: String = "",
+  @StringRes val errorRes: Int? = null,
+  val errorArg: Int? = null,
+)
+
+data class AppSecurityUiState(
+  val config: SecurityConfig = SecurityConfig(),
+  val isSecurityLoaded: Boolean = false,
+  val isLocked: Boolean = false,
+  val enteredSecret: String = "",
+  val isSecretRevealed: Boolean = false,
+  @StringRes val lockErrorRes: Int? = null,
+  val shakeTrigger: Int = 0,
+  val isVerifying: Boolean = false,
+  val isSheetOpen: Boolean = false,
+  val sheetState: SecuritySettingsSheetState = SecuritySettingsSheetState(),
+  val isExportingBackup: Boolean = false,
+)
 
 private data class FilterInputs(
   val selectedFolderId: Long?,
@@ -79,7 +128,7 @@ private data class FilterInputs(
 
 class MainViewModel(
   private val repository: ShelfRepository,
-  private val fallbackTitleFormatter: (String) -> String,
+  private val fallbackTitleFormatter: (String, Boolean) -> String,
 ) : ViewModel() {
 
   private val selectedFolderId = MutableStateFlow<Long?>(null)
@@ -192,8 +241,80 @@ class MainViewModel(
         initialValue = WatchShelfUiState(),
       )
 
+  private val isSecurityLoaded = MutableStateFlow(false)
+  private val isLocked = MutableStateFlow(false)
+  private val enteredSecret = MutableStateFlow("")
+  private val isSecretRevealed = MutableStateFlow(false)
+  private val lockErrorRes = MutableStateFlow<Int?>(null)
+  private val shakeTrigger = MutableStateFlow(0)
+  private val isVerifyingLock = MutableStateFlow(false)
+  private val isSecuritySheetOpen = MutableStateFlow(false)
+  private val securitySheetState = MutableStateFlow(SecuritySettingsSheetState())
+  private val isExportingBackup = MutableStateFlow(false)
+
+  private val lockInputsFlow =
+    combine(
+      isSecurityLoaded,
+      isLocked,
+      enteredSecret,
+      isSecretRevealed,
+      lockErrorRes,
+    ) { loaded, locked, secret, revealed, err ->
+      Triple(loaded to locked, secret to revealed, err)
+    }
+
+  private val lockMetaFlow =
+    combine(
+      shakeTrigger,
+      isVerifyingLock,
+      isSecuritySheetOpen,
+      securitySheetState,
+      isExportingBackup,
+    ) { shake, verifying, sheetOpen, sheet, exporting ->
+      Triple(shake to verifying, sheetOpen to sheet, exporting)
+    }
+
+  val securityUiState: StateFlow<AppSecurityUiState> =
+    combine(
+        repository.securityConfigFlow,
+        lockInputsFlow,
+        lockMetaFlow,
+      ) { config, lockInputs, lockMeta ->
+        val (loaded, locked) = lockInputs.first
+        val (secret, revealed) = lockInputs.second
+        val err = lockInputs.third
+        val (shake, verifying) = lockMeta.first
+        val (sheetOpen, sheet) = lockMeta.second
+        val exporting = lockMeta.third
+        AppSecurityUiState(
+          config = config,
+          isSecurityLoaded = loaded,
+          isLocked = locked && config.isEnabled,
+          enteredSecret = secret,
+          isSecretRevealed = revealed,
+          lockErrorRes = err,
+          shakeTrigger = shake,
+          isVerifying = verifying,
+          isSheetOpen = sheetOpen,
+          sheetState = sheet,
+          isExportingBackup = exporting,
+        )
+      }
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = AppSecurityUiState(),
+      )
+
   init {
     viewModelScope.launch { repository.ensureSeeded() }
+    viewModelScope.launch {
+      val initialConfig = repository.securityConfigFlow.first()
+      if (initialConfig.isEnabled) {
+        isLocked.value = true
+      }
+      isSecurityLoaded.value = true
+    }
   }
 
   fun onUrlInputChange(newValue: String) {
@@ -210,7 +331,7 @@ class MainViewModel(
 
   fun onPasteFromClipboard(clipboardText: String?) {
     val text = clipboardText?.trim().orEmpty()
-    if (text.isEmpty() || YouTubeUrlParser.extractVideoId(text) == null) {
+    if (text.isEmpty() || YouTubeUrlParser.parseInput(text) == null) {
       viewModelScope.launch { _snackbarEvents.send(ShelfSnackbarEvent.ClipboardEmpty) }
       return
     }
@@ -226,7 +347,7 @@ class MainViewModel(
   fun handleSharedText(sharedText: String?) {
     val text = sharedText?.trim().orEmpty()
     if (text.isEmpty()) return
-    if (YouTubeUrlParser.extractVideoId(text) == null) {
+    if (YouTubeUrlParser.parseInput(text) == null) {
       viewModelScope.launch { _snackbarEvents.send(ShelfSnackbarEvent.InvalidSharedUrl) }
       return
     }
@@ -409,9 +530,313 @@ class MainViewModel(
     }
   }
 
+  fun onAppBackgrounded() {
+    val config = securityUiState.value.config
+    if (config.isEnabled && config.lockOnResume) {
+      engageLock()
+    }
+  }
+
+  fun onManualLockClick() {
+    val config = securityUiState.value.config
+    if (!config.isEnabled) return
+    isSecuritySheetOpen.value = false
+    engageLock()
+  }
+
+  private fun engageLock() {
+    enteredSecret.value = ""
+    lockErrorRes.value = null
+    isSecretRevealed.value = false
+    isVerifyingLock.value = false
+    isSecuritySheetOpen.value = false
+    isLocked.value = true
+  }
+
+  fun onLockDigitTap(digit: Char) {
+    if (isVerifyingLock.value) return
+    val config = securityUiState.value.config
+    val maxLen = config.authType.pinLength ?: return
+    val current = enteredSecret.value
+    if (current.length >= maxLen) return
+    val updated = current + digit
+    enteredSecret.value = updated
+    lockErrorRes.value = null
+    if (!config.confirmationStep && updated.length == maxLen) {
+      verifyAndUnlock(updated)
+    }
+  }
+
+  fun onLockPasswordInputChange(newValue: String) {
+    if (isVerifyingLock.value) return
+    enteredSecret.value = newValue
+    if (lockErrorRes.value != null) {
+      lockErrorRes.value = null
+    }
+  }
+
+  fun onLockBackspace() {
+    if (isVerifyingLock.value) return
+    val current = enteredSecret.value
+    if (current.isNotEmpty()) {
+      enteredSecret.value = current.dropLast(1)
+      lockErrorRes.value = null
+    }
+  }
+
+  fun onToggleLockSecretVisibility() {
+    isSecretRevealed.value = !isSecretRevealed.value
+  }
+
+  fun onLockCancelClick() {
+    if (isVerifyingLock.value) return
+    enteredSecret.value = ""
+    lockErrorRes.value = null
+  }
+
+  fun onLockUnlockClick() {
+    if (isVerifyingLock.value) return
+    val candidate = enteredSecret.value
+    if (candidate.isEmpty()) return
+    verifyAndUnlock(candidate)
+  }
+
+  private fun verifyAndUnlock(candidate: String) {
+    isVerifyingLock.value = true
+    val authType = securityUiState.value.config.authType
+    viewModelScope.launch {
+      val valid = repository.verifySecurityCredential(candidate)
+      isVerifyingLock.value = false
+      if (valid) {
+        isLocked.value = false
+        enteredSecret.value = ""
+        lockErrorRes.value = null
+        isSecretRevealed.value = false
+      } else {
+        enteredSecret.value = ""
+        lockErrorRes.value =
+          if (authType == LockAuthType.PASSWORD) {
+            R.string.lock_error_incorrect_password
+          } else {
+            R.string.lock_error_incorrect_pin
+          }
+        shakeTrigger.value += 1
+      }
+    }
+  }
+
+  fun onOpenSecuritySettings() {
+    val config = securityUiState.value.config
+    securitySheetState.value =
+      SecuritySettingsSheetState(
+        mode = SecuritySheetMode.OVERVIEW,
+        draftAuthType = config.authType,
+      )
+    isSecuritySheetOpen.value = true
+  }
+
+  fun onDismissSecuritySettings() {
+    isSecuritySheetOpen.value = false
+    securitySheetState.value = SecuritySettingsSheetState()
+  }
+
+  fun onToggleAppLockSwitch(enable: Boolean) {
+    val config = securityUiState.value.config
+    if (enable) {
+      if (config.hasCredential) {
+        viewModelScope.launch { repository.setAppLockEnabled(true) }
+      } else {
+        securitySheetState.value =
+          SecuritySettingsSheetState(
+            mode = SecuritySheetMode.SETUP_CREDENTIAL,
+            draftAuthType = config.authType,
+          )
+      }
+    } else {
+      if (config.isEnabled && config.hasCredential) {
+        securitySheetState.value =
+          SecuritySettingsSheetState(
+            mode = SecuritySheetMode.VERIFY_TO_DISABLE,
+            draftAuthType = config.authType,
+          )
+      } else {
+        viewModelScope.launch { repository.setAppLockEnabled(false) }
+      }
+    }
+  }
+
+  fun onStartChangeCredential() {
+    val config = securityUiState.value.config
+    securitySheetState.value =
+      SecuritySettingsSheetState(
+        mode = SecuritySheetMode.SETUP_CREDENTIAL,
+        draftAuthType = config.authType,
+      )
+  }
+
+  fun onCancelSecuritySubFlow() {
+    securitySheetState.value =
+      SecuritySettingsSheetState(
+        mode = SecuritySheetMode.OVERVIEW,
+        draftAuthType = securityUiState.value.config.authType,
+      )
+  }
+
+  fun onDraftAuthTypeSelected(authType: LockAuthType) {
+    val current = securitySheetState.value
+    securitySheetState.value =
+      current.copy(
+        draftAuthType = authType,
+        newSecret = "",
+        confirmSecret = "",
+        errorRes = null,
+        errorArg = null,
+      )
+  }
+
+  fun onSecurityCurrentSecretChange(value: String) {
+    securitySheetState.value =
+      securitySheetState.value.copy(currentSecret = value, errorRes = null, errorArg = null)
+  }
+
+  fun onSecurityNewSecretChange(value: String) {
+    val current = securitySheetState.value
+    val sanitized =
+      if (current.draftAuthType.pinLength != null) {
+        value.filter { it.isDigit() }.take(current.draftAuthType.pinLength)
+      } else {
+        value
+      }
+    securitySheetState.value =
+      current.copy(newSecret = sanitized, errorRes = null, errorArg = null)
+  }
+
+  fun onSecurityConfirmSecretChange(value: String) {
+    val current = securitySheetState.value
+    val sanitized =
+      if (current.draftAuthType.pinLength != null) {
+        value.filter { it.isDigit() }.take(current.draftAuthType.pinLength)
+      } else {
+        value
+      }
+    securitySheetState.value =
+      current.copy(confirmSecret = sanitized, errorRes = null, errorArg = null)
+  }
+
+  fun onSaveNewCredential() {
+    val config = securityUiState.value.config
+    val sheet = securitySheetState.value
+    val pinLen = sheet.draftAuthType.pinLength
+    if (pinLen != null) {
+      if (sheet.newSecret.length != pinLen || !sheet.newSecret.all { it.isDigit() }) {
+        securitySheetState.value =
+          sheet.copy(errorRes = R.string.security_error_pin_length, errorArg = pinLen)
+        return
+      }
+    } else if (sheet.newSecret.length < 4) {
+      securitySheetState.value =
+        sheet.copy(errorRes = R.string.security_error_password_short, errorArg = null)
+      return
+    }
+    if (sheet.newSecret != sheet.confirmSecret) {
+      securitySheetState.value =
+        sheet.copy(errorRes = R.string.security_error_mismatch, errorArg = null)
+      return
+    }
+
+    viewModelScope.launch {
+      if (config.hasCredential) {
+        val currentOk = repository.verifySecurityCredential(sheet.currentSecret)
+        if (!currentOk) {
+          securitySheetState.value =
+            sheet.copy(errorRes = R.string.security_error_wrong_current, errorArg = null)
+          return@launch
+        }
+      }
+      repository.saveSecurityCredential(sheet.draftAuthType, sheet.newSecret)
+      securitySheetState.value =
+        SecuritySettingsSheetState(
+          mode = SecuritySheetMode.OVERVIEW,
+          draftAuthType = sheet.draftAuthType,
+        )
+      _snackbarEvents.send(ShelfSnackbarEvent.SecurityUpdated)
+    }
+  }
+
+  fun onConfirmDisableAppLock() {
+    val sheet = securitySheetState.value
+    if (sheet.currentSecret.isEmpty()) {
+      securitySheetState.value =
+        sheet.copy(errorRes = R.string.security_error_wrong_current, errorArg = null)
+      return
+    }
+    viewModelScope.launch {
+      val currentOk = repository.verifySecurityCredential(sheet.currentSecret)
+      if (!currentOk) {
+        securitySheetState.value =
+          sheet.copy(errorRes = R.string.security_error_wrong_current, errorArg = null)
+        return@launch
+      }
+      repository.setAppLockEnabled(false)
+      isLocked.value = false
+      securitySheetState.value = SecuritySettingsSheetState(mode = SecuritySheetMode.OVERVIEW)
+      _snackbarEvents.send(ShelfSnackbarEvent.AppLockDisabled)
+    }
+  }
+
+  fun onSetLockOnResume(enabled: Boolean) {
+    viewModelScope.launch { repository.setLockOnResume(enabled) }
+  }
+
+  fun onSetConfirmationStep(enabled: Boolean) {
+    viewModelScope.launch { repository.setConfirmationStep(enabled) }
+  }
+
+  fun onSetWallpaperBlur(level: Int) {
+    viewModelScope.launch { repository.setWallpaperBlur(level) }
+  }
+
+  fun onSetHapticFeedbackEnabled(enabled: Boolean) {
+    viewModelScope.launch { repository.setHapticFeedbackEnabled(enabled) }
+  }
+
+  fun onCustomWallpaperSelected(uri: Uri?) {
+    if (uri == null) return
+    viewModelScope.launch {
+      val saved = repository.saveCustomWallpaper(uri)
+      _snackbarEvents.send(
+        if (saved) ShelfSnackbarEvent.WallpaperUpdated else ShelfSnackbarEvent.WallpaperFailed
+      )
+    }
+  }
+
+  fun onClearCustomWallpaper() {
+    viewModelScope.launch {
+      repository.clearCustomWallpaper()
+      _snackbarEvents.send(ShelfSnackbarEvent.WallpaperCleared)
+    }
+  }
+
+  fun onExportBackupZip(context: Context, destinationUri: Uri?) {
+    if (destinationUri == null || isExportingBackup.value) return
+    isExportingBackup.value = true
+    val appContext = context.applicationContext
+    viewModelScope.launch {
+      val exported =
+        try {
+          repository.exportBackupZip(appContext, destinationUri)
+        } finally {
+          isExportingBackup.value = false
+        }
+      _snackbarEvents.send(
+        if (exported) ShelfSnackbarEvent.BackupExported else ShelfSnackbarEvent.BackupFailed
+      )
+    }
+  }
+
   class Factory(
     private val repository: ShelfRepository,
-    private val fallbackTitleFormatter: (String) -> String,
+    private val fallbackTitleFormatter: (String, Boolean) -> String,
   ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {

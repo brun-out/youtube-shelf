@@ -45,6 +45,18 @@ interface ShelfDao {
   @Query("UPDATE videos SET title = :title, channelName = :channelName WHERE videoId = :videoId")
   suspend fun updateVideoMetadata(videoId: String, title: String, channelName: String)
 
+  @Query(
+    "UPDATE videos SET title = :title, channelName = :channelName, " +
+      "thumbnailUrl = CASE WHEN :thumbnailUrl != '' THEN :thumbnailUrl ELSE thumbnailUrl END " +
+      "WHERE videoId = :videoId"
+  )
+  suspend fun updateVideoMetadataWithThumbnail(
+    videoId: String,
+    title: String,
+    channelName: String,
+    thumbnailUrl: String,
+  )
+
   @Query("UPDATE videos SET folderId = :folderId WHERE id = :id")
   suspend fun updateVideoFolder(id: Long, folderId: Long)
 

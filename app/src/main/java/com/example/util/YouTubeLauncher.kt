@@ -7,10 +7,19 @@ import android.net.Uri
 
 object YouTubeLauncher {
   fun openVideo(context: Context, videoId: String, watchUrl: String): Boolean {
+    val isPlaylist = YouTubeUrlParser.isPlaylistStorageId(videoId)
     val appIntent =
-      Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube:$videoId")).apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      if (isPlaylist) {
+        Intent(Intent.ACTION_VIEW, Uri.parse(watchUrl)).apply {
+          setPackage("com.google.android.youtube")
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+      } else {
+        Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube:$videoId")).apply {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
       }
+
     try {
       context.startActivity(appIntent)
       return true

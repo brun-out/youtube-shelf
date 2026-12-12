@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.PlayArrow
@@ -55,6 +56,7 @@ import com.example.data.local.FolderEntity
 import com.example.data.local.VideoEntity
 import com.example.ui.FolderUiModel
 import com.example.ui.VideoCardUiModel
+import com.example.util.YouTubeUrlParser
 
 @Composable
 fun VideoGridCard(
@@ -69,6 +71,7 @@ fun VideoGridCard(
   val video = item.video
   val folder = item.folder
   val folderColor = Color(folder.colorHex)
+  val isPlaylist = YouTubeUrlParser.isPlaylistStorageId(video.videoId)
 
   Surface(
     modifier = modifier.fillMaxWidth().testTag("video_card_${video.videoId}"),
@@ -93,12 +96,21 @@ fun VideoGridCard(
             }
             .testTag("video_thumbnail_${video.videoId}"),
       ) {
-        AsyncImage(
-          model = video.thumbnailUrl,
-          contentDescription = stringResource(R.string.play_video_desc, video.title),
-          contentScale = ContentScale.Crop,
-          modifier = Modifier.fillMaxSize().alpha(if (video.isWatched) 0.72f else 1f),
-        )
+        if (video.thumbnailUrl.isNotBlank()) {
+          AsyncImage(
+            model = video.thumbnailUrl,
+            contentDescription = stringResource(R.string.play_video_desc, video.title),
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize().alpha(if (video.isWatched) 0.72f else 1f),
+          )
+        } else if (isPlaylist) {
+          Icon(
+            imageVector = Icons.AutoMirrored.Filled.PlaylistPlay,
+            contentDescription = stringResource(R.string.play_video_desc, video.title),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+            modifier = Modifier.align(Alignment.CenterStart).padding(start = 18.dp).size(56.dp),
+          )
+        }
 
         // Subtle scrim for play button legibility
         Box(
@@ -129,6 +141,32 @@ fun VideoGridCard(
               tint = Color.White,
               modifier = Modifier.size(28.dp),
             )
+          }
+        }
+
+        if (isPlaylist) {
+          Surface(
+            modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
+            shape = RoundedCornerShape(999.dp),
+            color = Color.Black.copy(alpha = 0.75f),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              Icon(
+                imageVector = Icons.AutoMirrored.Filled.PlaylistPlay,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(14.dp),
+              )
+              Text(
+                text = stringResource(R.string.playlist_badge),
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White,
+              )
+            }
           }
         }
 
@@ -247,6 +285,7 @@ fun VideoCompactListItem(
   val video = item.video
   val folder = item.folder
   val folderColor = Color(folder.colorHex)
+  val isPlaylist = YouTubeUrlParser.isPlaylistStorageId(video.videoId)
 
   Surface(
     modifier = modifier.fillMaxWidth().testTag("video_list_item_${video.videoId}"),
@@ -274,12 +313,21 @@ fun VideoCompactListItem(
             }
             .testTag("video_thumbnail_${video.videoId}"),
       ) {
-        AsyncImage(
-          model = video.thumbnailUrl,
-          contentDescription = stringResource(R.string.play_video_desc, video.title),
-          contentScale = ContentScale.Crop,
-          modifier = Modifier.fillMaxSize().alpha(if (video.isWatched) 0.7f else 1f),
-        )
+        if (video.thumbnailUrl.isNotBlank()) {
+          AsyncImage(
+            model = video.thumbnailUrl,
+            contentDescription = stringResource(R.string.play_video_desc, video.title),
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize().alpha(if (video.isWatched) 0.7f else 1f),
+          )
+        } else if (isPlaylist) {
+          Icon(
+            imageVector = Icons.AutoMirrored.Filled.PlaylistPlay,
+            contentDescription = stringResource(R.string.play_video_desc, video.title),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+            modifier = Modifier.align(Alignment.CenterStart).padding(start = 10.dp).size(30.dp),
+          )
+        }
         Box(
           modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f)),
         )
@@ -295,6 +343,20 @@ fun VideoCompactListItem(
               contentDescription = null,
               tint = Color.White,
               modifier = Modifier.size(20.dp),
+            )
+          }
+        }
+        if (isPlaylist) {
+          Surface(
+            modifier = Modifier.align(Alignment.TopStart).padding(4.dp),
+            shape = RoundedCornerShape(999.dp),
+            color = Color.Black.copy(alpha = 0.75f),
+          ) {
+            Text(
+              text = stringResource(R.string.playlist_badge),
+              style = MaterialTheme.typography.labelSmall,
+              color = Color.White,
+              modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
             )
           }
         }

@@ -33,7 +33,12 @@ class MainActivity : ComponentActivity() {
       )
     MainViewModel.Factory(
       repository = repository,
-      fallbackTitleFormatter = { videoId -> getString(R.string.fallback_video_title, videoId) },
+      fallbackTitleFormatter = { id, isPlaylist ->
+        getString(
+          if (isPlaylist) R.string.fallback_playlist_title else R.string.fallback_video_title,
+          id,
+        )
+      },
     )
   }
 
@@ -44,6 +49,7 @@ class MainActivity : ComponentActivity() {
 
     setContent {
       val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+      val securityState by viewModel.securityUiState.collectAsStateWithLifecycle()
 
       LaunchedEffect(uiState.themeMode) {
         val isDark = uiState.themeMode == ThemeMode.DARK_SHELF
@@ -70,8 +76,19 @@ class MainActivity : ComponentActivity() {
       }
 
       WatchShelfTheme(themeMode = uiState.themeMode) {
-        WatchShelfScreen(uiState = uiState, viewModel = viewModel)
+        WatchShelfScreen(
+          uiState = uiState,
+          securityState = securityState,
+          viewModel = viewModel,
+        )
       }
+    }
+  }
+
+  override fun onStop() {
+    super.onStop()
+    if (!isChangingConfigurations) {
+      viewModel.onAppBackgrounded()
     }
   }
 

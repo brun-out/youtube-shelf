@@ -2,8 +2,14 @@ package com.example.ui
 
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -38,6 +44,7 @@ import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DarkMode
@@ -45,6 +52,7 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -69,8 +77,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
@@ -81,26 +91,44 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.FolderEntity
 import com.example.data.local.VideoEntity
 import com.example.model.ThemeMode
 import com.example.model.ViewLayoutMode
 import com.example.model.WatchedFilter
+import com.example.ui.components.AppLockModal
 import com.example.ui.components.FolderEditorDialog
+import com.example.ui.components.SecuritySettingsSheet
 import com.example.ui.components.VideoCompactListItem
 import com.example.ui.components.VideoGridCard
 import com.example.util.YouTubeLauncher
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.launch
 
 @Composable
 fun WatchShelfScreen(
   uiState: WatchShelfUiState,
+  securityState: AppSecurityUiState,
   viewModel: MainViewModel,
 ) {
   val context = LocalContext.current
   val focusManager = LocalFocusManager.current
   val snackbarHostState = remember { SnackbarHostState() }
+
+  val wallpaperPickerLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+      viewModel.onCustomWallpaperSelected(uri)
+    }
+
+  val backupDocumentLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+      viewModel.onExportBackupZip(context, uri)
+    }
 
   LaunchedEffect(viewModel) {
     viewModel.snackbarEvents.collect { event ->
@@ -139,6 +167,48 @@ fun WatchShelfScreen(
             duration = SnackbarDuration.Short,
           )
         }
+        is ShelfSnackbarEvent.SecurityUpdated -> {
+          snackbarHostState.showSnackbar(
+            message = context.getString(R.string.snackbar_security_updated),
+            duration = SnackbarDuration.Short,
+          )
+        }
+        is ShelfSnackbarEvent.AppLockDisabled -> {
+          snackbarHostState.showSnackbar(
+            message = context.getString(R.string.snackbar_app_lock_disabled),
+            duration = SnackbarDuration.Short,
+          )
+        }
+        is ShelfSnackbarEvent.WallpaperUpdated -> {
+          snackbarHostState.showSnackbar(
+            message = context.getString(R.string.snackbar_wallpaper_updated),
+            duration = SnackbarDuration.Short,
+          )
+        }
+        is ShelfSnackbarEvent.WallpaperCleared -> {
+          snackbarHostState.showSnackbar(
+            message = context.getString(R.string.snackbar_wallpaper_cleared),
+            duration = SnackbarDuration.Short,
+          )
+        }
+        is ShelfSnackbarEvent.WallpaperFailed -> {
+          snackbarHostState.showSnackbar(
+            message = context.getString(R.string.snackbar_wallpaper_failed),
+            duration = SnackbarDuration.Short,
+          )
+        }
+        is ShelfSnackbarEvent.BackupExported -> {
+          snackbarHostState.showSnackbar(
+            message = context.getString(R.string.snackbar_backup_exported),
+            duration = SnackbarDuration.Short,
+          )
+        }
+        is ShelfSnackbarEvent.BackupFailed -> {
+          snackbarHostState.showSnackbar(
+            message = context.getString(R.string.snackbar_backup_failed),
+            duration = SnackbarDuration.Short,
+          )
+        }
       }
     }
   }
@@ -156,33 +226,79 @@ fun WatchShelfScreen(
     }
   }
 
-  Scaffold(
-    modifier = Modifier.fillMaxSize(),
-    containerColor = MaterialTheme.colorScheme.background,
-    contentWindowInsets = WindowInsets.safeDrawing,
-    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-  ) { innerPadding ->
-    BoxWithConstraints(
-      modifier = Modifier.fillMaxSize().padding(innerPadding),
-    ) {
-      val isWideLayout = maxWidth >= 600.dp
-      val gridColumns =
-        when {
-          maxWidth >= 1020.dp -> 3
-          maxWidth >= 520.dp -> 2
-          else -> 1
-        }
+  if (!securityState.isSecurityLoaded) {
+    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+    return
+  }
 
-      Column(modifier = Modifier.fillMaxSize()) {
-        TopShelfHeader(
-          themeMode = uiState.themeMode,
-          viewLayoutMode = uiState.viewLayoutMode,
-          urlInput = uiState.urlInput,
-          urlErrorRes = uiState.urlErrorRes,
-          onUrlChange = viewModel::onUrlInputChange,
-          onClearUrl = viewModel::onClearUrlInput,
-          onPasteClick = {
-            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+  val customWallpaperPath = securityState.config.customWallpaperPath
+  val hasCustomWallpaper = !customWallpaperPath.isNullOrBlank()
+  val wallpaperBlurRadius =
+    if (securityState.config.wallpaperBlur > 0) {
+      (securityState.config.wallpaperBlur * 3).dp
+    } else {
+      0.dp
+    }
+
+  val scaffoldBlurRadius =
+    if (securityState.isLocked && securityState.config.wallpaperBlur > 0) {
+      (securityState.config.wallpaperBlur * 3).dp
+    } else {
+      0.dp
+    }
+
+  Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    if (hasCustomWallpaper) {
+      AsyncImage(
+        model = File(customWallpaperPath!!),
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier =
+          Modifier.fillMaxSize()
+            .then(
+              if (wallpaperBlurRadius > 0.dp) Modifier.blur(wallpaperBlurRadius) else Modifier
+            )
+            .testTag("custom_wallpaper_backdrop"),
+      )
+      Box(
+        modifier =
+          Modifier.fillMaxSize()
+            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.62f))
+      )
+    }
+
+    Scaffold(
+      modifier =
+        Modifier.fillMaxSize()
+          .then(if (scaffoldBlurRadius > 0.dp) Modifier.blur(scaffoldBlurRadius) else Modifier),
+      containerColor =
+        if (hasCustomWallpaper) Color.Transparent else MaterialTheme.colorScheme.background,
+      contentWindowInsets = WindowInsets.safeDrawing,
+      snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+    ) { innerPadding ->
+      BoxWithConstraints(
+        modifier = Modifier.fillMaxSize().padding(innerPadding),
+      ) {
+        val isWideLayout = maxWidth >= 600.dp
+        val gridColumns =
+          when {
+            maxWidth >= 1020.dp -> 3
+            maxWidth >= 520.dp -> 2
+            else -> 1
+          }
+
+        Column(modifier = Modifier.fillMaxSize()) {
+          TopShelfHeader(
+            themeMode = uiState.themeMode,
+            viewLayoutMode = uiState.viewLayoutMode,
+            isAppLockEnabled = securityState.config.isEnabled,
+            hasCustomWallpaper = hasCustomWallpaper,
+            urlInput = uiState.urlInput,
+            urlErrorRes = uiState.urlErrorRes,
+            onUrlChange = viewModel::onUrlInputChange,
+            onClearUrl = viewModel::onClearUrlInput,
+            onPasteClick = {
+              val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             val clipText = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
             viewModel.onPasteFromClipboard(clipText)
           },
@@ -192,6 +308,7 @@ fun WatchShelfScreen(
           },
           onToggleLayout = viewModel::onToggleViewLayoutMode,
           onToggleTheme = viewModel::onToggleThemeMode,
+          onOpenSecurity = viewModel::onOpenSecuritySettings,
         )
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -202,6 +319,7 @@ fun WatchShelfScreen(
               folders = uiState.folders,
               totalCount = uiState.totalVideoCount,
               selectedFolderId = uiState.selectedFolderId,
+              hasCustomWallpaper = hasCustomWallpaper,
               onSelectFolder = viewModel::onSelectFolder,
               onEditFolder = viewModel::onOpenEditFolderDialog,
               onCreateFolder = viewModel::onOpenCreateFolderDialog,
@@ -272,12 +390,62 @@ fun WatchShelfScreen(
       onSave = viewModel::onSaveFolderDialog,
     )
   }
+
+  if (securityState.isSheetOpen && !securityState.isLocked) {
+    SecuritySettingsSheet(
+      state = securityState,
+      onDismiss = viewModel::onDismissSecuritySettings,
+      onToggleAppLock = viewModel::onToggleAppLockSwitch,
+      onStartChangeCredential = viewModel::onStartChangeCredential,
+      onLockNow = viewModel::onManualLockClick,
+      onSetLockOnResume = viewModel::onSetLockOnResume,
+      onSetConfirmationStep = viewModel::onSetConfirmationStep,
+      onSetWallpaperBlur = viewModel::onSetWallpaperBlur,
+      onSetHapticFeedback = viewModel::onSetHapticFeedbackEnabled,
+      onChooseWallpaper = {
+        wallpaperPickerLauncher.launch(
+          PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        )
+      },
+      onClearWallpaper = viewModel::onClearCustomWallpaper,
+      onExportBackup = {
+        val timestamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
+        backupDocumentLauncher.launch("watchshelf-backup-$timestamp.zip")
+      },
+      onSelectAuthType = viewModel::onDraftAuthTypeSelected,
+      onCurrentSecretChange = viewModel::onSecurityCurrentSecretChange,
+      onNewSecretChange = viewModel::onSecurityNewSecretChange,
+      onConfirmSecretChange = viewModel::onSecurityConfirmSecretChange,
+      onSaveCredential = viewModel::onSaveNewCredential,
+      onConfirmDisableLock = viewModel::onConfirmDisableAppLock,
+      onCancelSubFlow = viewModel::onCancelSecuritySubFlow,
+    )
+  }
+
+  AnimatedVisibility(
+    visible = securityState.isLocked,
+    enter = fadeIn(animationSpec = tween(durationMillis = 180)),
+    exit = fadeOut(animationSpec = tween(durationMillis = 180)),
+  ) {
+    AppLockModal(
+      state = securityState,
+      onDigitTap = viewModel::onLockDigitTap,
+      onPasswordChange = viewModel::onLockPasswordInputChange,
+      onBackspace = viewModel::onLockBackspace,
+      onToggleReveal = viewModel::onToggleLockSecretVisibility,
+      onCancel = viewModel::onLockCancelClick,
+      onUnlock = viewModel::onLockUnlockClick,
+    )
+  }
+  }
 }
 
 @Composable
 private fun TopShelfHeader(
   themeMode: ThemeMode,
   viewLayoutMode: ViewLayoutMode,
+  isAppLockEnabled: Boolean,
+  hasCustomWallpaper: Boolean,
   urlInput: String,
   urlErrorRes: Int?,
   onUrlChange: (String) -> Unit,
@@ -286,14 +454,17 @@ private fun TopShelfHeader(
   onSaveClick: () -> Unit,
   onToggleLayout: () -> Unit,
   onToggleTheme: () -> Unit,
+  onOpenSecurity: () -> Unit,
 ) {
   Column(
     modifier =
       Modifier.fillMaxWidth()
-        .background(MaterialTheme.colorScheme.background)
+        .background(
+          if (hasCustomWallpaper) Color.Transparent else MaterialTheme.colorScheme.background
+        )
         .padding(horizontal = 16.dp, vertical = 12.dp),
   ) {
-    // Brand row + Layout & Theme toggles
+    // Brand row + Layout, Theme & Security toggles
     Row(
       modifier = Modifier.fillMaxWidth(),
       horizontalArrangement = Arrangement.SpaceBetween,
@@ -325,6 +496,22 @@ private fun TopShelfHeader(
       }
 
       Row(verticalAlignment = Alignment.CenterVertically) {
+        IconButton(
+          onClick = onOpenSecurity,
+          modifier = Modifier.minimumInteractiveComponentSize().testTag("security_settings_button"),
+        ) {
+          Icon(
+            imageVector =
+              if (isAppLockEnabled) Icons.Filled.Settings else Icons.Outlined.Settings,
+            contentDescription = stringResource(R.string.open_security_settings_desc),
+            tint =
+              if (isAppLockEnabled) {
+                MaterialTheme.colorScheme.primary
+              } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              },
+          )
+        }
         IconButton(
           onClick = onToggleLayout,
           modifier = Modifier.minimumInteractiveComponentSize().testTag("toggle_layout_button"),
@@ -604,6 +791,7 @@ private fun FolderSidebar(
   folders: List<FolderUiModel>,
   totalCount: Int,
   selectedFolderId: Long?,
+  hasCustomWallpaper: Boolean,
   onSelectFolder: (Long?) -> Unit,
   onEditFolder: (FolderEntity) -> Unit,
   onCreateFolder: () -> Unit,
@@ -612,7 +800,9 @@ private fun FolderSidebar(
     modifier =
       Modifier.width(248.dp)
         .fillMaxHeight()
-        .background(MaterialTheme.colorScheme.background)
+        .background(
+          if (hasCustomWallpaper) Color.Transparent else MaterialTheme.colorScheme.background
+        )
         .padding(12.dp),
     verticalArrangement = Arrangement.spacedBy(6.dp),
   ) {
